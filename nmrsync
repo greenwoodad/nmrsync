@@ -15,589 +15,654 @@
 # (which are unique in Linux but indistinguishable on Windows and Mac), as well as for folders that end in
 # a period (which is permissible on Linux and Mac but not on Windows). The names of these folders are
 # listed in SkipFileOld and they are not synced. An email is instead sent to the NMR manager who can then
-# manually change the folder names once the data has finished acquiring. However, this can be acomplished
+# manually change the folder names once the data has finished acquiring. However, this can be accomplished
 # automatically using nmrfolderfix (https://github.com/greenwoodad/nmrfolderfix/).
-#
-#
 
-set -u # exit if variable is unset
+set -uo pipefail # exit on unset variable; propagate pipeline failures
 
-##default parameter/flag settings -- change these if you wish. These are input in the command line and not the input file
+export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
-ManualFlag="n" #specifies whether to manually input passwords for SSH -- use 'y' if you don't have password-less SSH set up to avoid entering password more than once
-ExcludeFlag="y" #specifies whether the instrument-specific exclude file is used or not
-FullFlag="n" #specifies whether to sync the whole file structure or just new files
-SendmailPath='/usr/sbin'        #path containing sendmail binary, probably /usr/sbin or /usr/bin
-VerboseFlag='n' #verbose mode, gives more informative output
-##functions
+## Default parameter/flag settings -- change these if you wish.
+ManualFlag="n"      # 'y' to manually enter SSH passwords instead of using keys
+ExcludeFlag="y"     # 'y' to use instrument-specific exclude file
+FullFlag="n"        # 'y' to sync entire file structure instead of only recent files
+SendmailPath='/usr/sbin'  # path containing sendmail binary
+VerboseFlag='n'     # 'y' for more informative output
+SSH_cmd=()          # initialized here to avoid unbound variable errors under set -u
 
-#This function displays usage information if there is no recognizable input file argument.
+## Functions
+
+# Display usage information
 function Show_Usage() {
-        echo ""
-        echo "Usage: nmrsync [OPTIONS]... path/to/nmrsync_input"
-        echo ""
-        echo "Options"
-        echo " -h, -?, --help                           Show this help message."
-        echo ""
-        echo " -i, --input                              Set input file (flag optional)."
-        echo ""
-        echo " -s, --skip (default 'both')              Set to 'period' to skip folders ending in period, "
-        echo "                                          'dup' to skip case-insensitive duplicates, 'both' "
-        echo "                                          to skip both and 'none' to skip none."
-        echo ""
-        echo " -m, --manual                             Manual mode: enter password instead of using SSH "
-        echo "                                          keys (not recommended)."
-        echo ""
-        echo " -p, --processed                                                  Processed data mode: will ignore excludelist.instrument "
-        echo "                                          in the input folder and copy processed data."
-        echo ""
-        echo " -f, --full                                               Full mode: copy over all data instead of just "
-        echo "                                          recently added data."
-        echo ""
-        echo " -v, --verbose                                                Verbose mode"
-        echo ""
-        echo "For more information, please see the README file:"
-        echo "https://github.com/greenwoodad/nmrsync/README.md"
-        echo ""
+    echo ""
+    echo "Usage: nmrsync [OPTIONS]... path/to/nmrsync_input"
+    echo ""
+    echo "Options"
+    echo " -h, -?, --help                           Show this help message."
+    echo ""
+    echo " -i, --input                              Set input file (flag optional)."
+    echo ""
+    echo " -s, --skip (default 'both')              Set to 'period' to skip folders ending in period,"
+    echo "                                          'dup' to skip case-insensitive duplicates, 'both'"
+    echo "                                          to skip both, and 'none' to skip none."
+    echo ""
+    echo " -m, --manual                             Manual mode: enter password instead of using SSH"
+    echo "                                          keys (not recommended)."
+    echo ""
+    echo " -p, --processed                          Processed data mode: ignore excludelist.instrument"
+    echo "                                          in the input folder and copy processed data."
+    echo ""
+    echo " -f, --full                               Full mode: copy all data instead of only recently"
+    echo "                                          added data."
+    echo ""
+    echo " -v, --verbose                            Verbose mode."
+    echo ""
+    echo "For more information, please see the README file:"
+    echo "https://github.com/greenwoodad/nmrsync/README.md"
+    echo ""
 }
 
+# Check for required external dependencies
 function check_dependencies() {
-    command -v rsync >/dev/null 2>&1 || { echo >&2 "rsync is required but it's not installed. Aborting."; exit 1; }
-    command -v "$SendmailPath/sendmail" >/dev/null 2>&1 || { echo >&2 "sendmail is not installed at $SendmailPath. Emails will not work.";  }
+    command -v rsync >/dev/null 2>&1 || { echo >&2 "rsync is required but not installed. Aborting."; exit 1; }
+    command -v "$SendmailPath/sendmail" >/dev/null 2>&1 \
+        || echo >&2 "sendmail not found at $SendmailPath. Email alerts will not work."
 }
 
-
-function parse_flags () {
-
-while [[ ! -z "${1-}" ]] ; do
+# Parse command-line flags
+function parse_flags() {
+    while [[ -n "${1-}" ]]; do
         case "$1" in
-                -h|-\?|--help)
-                        Show_Usage
-                        exit 1
-                        ;;
-                -i|--input)
-                        shift
-                        Input="$1"
-                        ;;
-                -s|--skip)
-                        shift
-                        SkipFlag="$1"
-                        if ! [[ "$SkipFlag" == 'dup' || "$SkipFlag" == 'period' || "$SkipFlag" == 'both' || "$SkipFlag" == 'none' ]]; then
-                                echo "Invalid skip option."
-                                echo ""
-                                Show_Usage
-                                exit 1
-                        fi
-                        ;;
-                -m|--manual)
-                        ManualFlag='y'
-                        ;;
-                -p|--processed)
-                        ExcludeFlag='n'
-                        ;;
-                -f|--full)
-                        FullFlag='y'
-                        ;;
-                -v|--verbose)
-                        VerboseFlag='y'
-                        ;;
-                -*)
-                        echo "Unknown option: \"$1\""
-                        Show_Usage
-                        exit 1
-                        ;;
-                *)
-                        Input="$1"
-                        ;;
+            -h|-\?|--help)
+                Show_Usage
+                exit 0
+                ;;
+            -i|--input)
+                shift
+                Input="$1"
+                ;;
+            -s|--skip)
+                shift
+                SkipFlag="$1"
+                if ! [[ "$SkipFlag" == 'dup' || "$SkipFlag" == 'period' || \
+                        "$SkipFlag" == 'both' || "$SkipFlag" == 'none' ]]; then
+                    echo "Invalid skip option: '$SkipFlag'"
+                    echo ""
+                    Show_Usage
+                    exit 1
+                fi
+                ;;
+            -m|--manual)
+                ManualFlag='y'
+                ;;
+            -p|--processed)
+                ExcludeFlag='n'
+                ;;
+            -f|--full)
+                FullFlag='y'
+                ;;
+            -v|--verbose)
+                VerboseFlag='y'
+                ;;
+            -*)
+                echo "Unknown option: \"$1\""
+                Show_Usage
+                exit 1
+                ;;
+            *)
+                Input="$1"
+                ;;
         esac
-
         shift
-done
+    done
 
-[[ "$VerboseFlag" == 'y' && "$ManualFlag" == 'y' ]] && {        echo "Manual flag is set! You will be prompted for passwords." ; }
-[[ "$VerboseFlag" == 'y' && "$ExcludeFlag" == 'n' ]] && {       echo "Processed data flag is set! Copying processed data in addition to raw data." ; }
-[[ "$VerboseFlag" == 'y' && "$FullFlag" == 'y' ]] && {  echo "Full flag is set! All data is being copied instead of only recent data! This may take a long time." ; }
-
+    [[ "$VerboseFlag" == 'y' && "$ManualFlag" == 'y' ]]   && echo "Manual flag set: you will be prompted for passwords."
+    [[ "$VerboseFlag" == 'y' && "$ExcludeFlag" == 'n' ]]  && echo "Processed data flag set: copying processed data."
+    [[ "$VerboseFlag" == 'y' && "$FullFlag" == 'y' ]]     && echo "Full flag set: copying all data (may take a long time)."
 }
 
-#This function is used to send emails in the event of bad file names (duplicates or ending-in-period).
-function Send_Email () {
-{
+# Send alert email to NMR manager using a template file.
+# Usage: Send_Email <to_address> <template_file> <subject_suffix>
+# Variables are passed explicitly to envsubst to avoid requiring export.
+function Send_Email() {
+    {
         echo "From: Do-Not-Reply@NMR-Facility"
         echo "To: $1"
         echo "Subject: NMR experiment on $Instrument $3"
         echo
-        eval echo "$(<$ScriptsPath/emailtxt/$2)"
-} | "$SendmailPath"/sendmail -t
+        Instrument="$Instrument" \
+        SkipFileContents="$SkipFileContents" \
+        ManagerEmail="$ManagerEmail" \
+        envsubst < "$ScriptsPath/emailtxt/$2"
+    } | "$SendmailPath/sendmail" -t
 }
 
-#This function parses the input file.
-function parse_input () {
-
-        Input_File="$1"
-        Input=$( cat "$Input_File" | sed 's/ \t/  /g' | sed 's/\t /  /g' | sed 's/   */\t/g' | sed 's:\t\t*:\t:g' ) #replace space+tab with two spaces \
-        #then tab+space with two spaces, then multiple spaces with tabs, then multiple tabs with single tabs
-
-        #extract out the list of instruments
-        Instrument_Array=''
-        while IFS=$'\t' read -r column1 column2 column3 column4 column5 column6; do
-                Instrument_Array="$Instrument_Array"$'\n'${column1}
-        done < <(echo "${Input}")
-        Instrument_Array=$(echo "${Instrument_Array}"| sed -e '1,/Instrument/d' | tail -n +1 | sed '/^#/d' | sed '/^$/d') #read list of instruments, skipping lines that start with #
-
-        #extract out instrument-independent parameters from top 6 lines of input file
-        ManagerEmail=$(grep -w '^ManagerEmail' <<< "$Input" | cut -d "#" -f1 | cut -f 2 ) #NMR manager's email address
-        ScriptsPath=$(grep -w '^ScriptsPath' <<< "$Input" | cut -d "#" -f1 | cut -f 2 ) #path containing log and input folders and probably this script
-        LockFile="$ScriptsPath/lockfile"
-
-        AgeNum=$(grep -w '^Age' <<< "$Input" | cut -d "#" -f1 | cut -f 2 ) #How far back to look for recent spectra, in either days, hr or min
-        Timescale=$(grep -w '^Timescale' <<< "$Input" | cut -d "#" -f1 | cut -f 2 ) #timescale for Age, either days, hr or min
-        RsyncOptions_1=$(grep -w '^RsyncOptions' <<< "$Input" | cut -d "#" -f1 | cut -f 2 ) # Options for the rsync
-
-        if [[ -z "${SkipFlag-}" ]]; then         #Use the command line value of skipflag by default, then value in input file if it's not set
-                SkipFlag=$(grep -w '^SkipFlag' <<< "$Input" | cut -d "#" -f1 | cut -f 2 ) # Defines what folders to skip
-        fi
-
-        #Stop the script if these inputs aren't found in the input file
-        [[ -z "$ManagerEmail" ]] && { echo "ManagerEmail is empty" ; exit 1; }
-        [[ -z "$ScriptsPath" ]] && { echo "ScriptsPath is empty" ; exit 1; }
-        [[ -z "$SendmailPath" ]] && { echo "SendmailPath is empty" ; exit 1; }
-        [[ -z "$AgeNum" ]] && { echo "Age is empty" ; exit 1; }
-        [[ -z "$Timescale" ]] && { echo "Timescale is empty. Input file may be old format. See new format at: https://github.com/greenwoodad/nmrsync/blob/main/input/sample_input" ; exit 1; }
-        [[ -z "$SkipFlag" ]] && { echo "SkipFlag is empty" ; exit 1; }
-        [[ -z "$RsyncOptions_1" ]] && { echo "RsyncOptions is empty. Input file may be old format (written RsyncOptions_1 instead). See new format at: https://github.com/greenwoodad/nmrsync/blob/main/input/sample_input" ; exit 1; } #Needs to at least have -r in it
-
-        InputPath="$ScriptsPath/input" #path for input files such as nmrsync_input
-        LogPath="$ScriptsPath/log" #path for log files, such as synclists
-
-        if [[ "$Timescale" == "day" ]]; then
-                Age='-mtime -'"$AgeNum" # string used to find folders to sync, going back $AgeNum days
-        elif [[ "$Timescale" == "hr" ]]; then
-                AgeNumMins=$(( 60*AgeNum ))
-                Age='-mmin -'"$AgeNumMins" # string used to find folders to sync, going back 60*$AgeNum minutes
-        elif [[ "$Timescale" == "min" ]]; then
-                Age='-mmin -'"$AgeNum" # string used to find folders to sync, going back $AgeNum minutes
-        else
-                echo "$Timescale is not a valid timscale-- use day, hr or min. exiting." ; exit 1
-        fi
-
-[[ "$VerboseFlag" == 'y' ]] && {        echo "Copying data $AgeNum $Timescale old and newer." ; }
-
+# Send a plain (non-template) alert email directly from a message string.
+# Usage: Send_Plain_Email <to_address> <subject> <body>
+function Send_Plain_Email() {
+    {
+        echo "From: Do-Not-Reply@NMR-Facility"
+        echo "To: $1"
+        echo "Subject: $2"
+        echo
+        echo "$3"
+    } | "$SendmailPath/sendmail" -t
 }
 
-# Function to lock if LockFile exists
-acquire_lock() {
+# Parse the top (instrument-independent) section of the input file
+function parse_input() {
+    local Input_File="$1"
+
+    # Normalize whitespace: collapse mixed space/tab runs into single tabs
+    Input=$(sed 's/[ \t][ \t]*/\t/g; s/\t\t*/\t/g' "$Input_File")
+
+    # Extract instrument list (lines after the header row)
+    Instrument_Array=$(echo "${Input}" | sed -e '1,/Instrument/d' | sed '/^#/d; /^$/d' | cut -f1)
+
+    # Extract global parameters
+    ManagerEmail=$(grep -w '^ManagerEmail' <<< "$Input" | cut -d'#' -f1 | cut -f2)
+    ScriptsPath=$(grep  -w '^ScriptsPath'  <<< "$Input" | cut -d'#' -f1 | cut -f2)
+    AgeNum=$(grep       -w '^Age'          <<< "$Input" | cut -d'#' -f1 | cut -f2)
+    Timescale=$(grep    -w '^Timescale'    <<< "$Input" | cut -d'#' -f1 | cut -f2)
+
+    # Use cut -f2- to capture all options, not just the first word
+    RsyncOptions_1=$(grep -w '^RsyncOptions' <<< "$Input" | cut -d'#' -f1 | cut -f2- | sed 's/[[:space:]]*$//')
+
+    # SkipFlag: prefer CLI value; fall back to input file
+    if [[ -z "${SkipFlag-}" ]]; then
+        SkipFlag=$(grep -w '^SkipFlag' <<< "$Input" | cut -d'#' -f1 | cut -f2)
+    fi
+
+    # Validate required fields
+    [[ -z "$ManagerEmail"    ]] && { echo "ManagerEmail is empty"; exit 1; }
+    [[ -z "$ScriptsPath"     ]] && { echo "ScriptsPath is empty"; exit 1; }
+    [[ -z "$SendmailPath"    ]] && { echo "SendmailPath is empty"; exit 1; }
+    [[ -z "$AgeNum"          ]] && { echo "Age is empty"; exit 1; }
+    [[ -z "$Timescale"       ]] && { echo "Timescale is empty. Input file may be old format. See: https://github.com/greenwoodad/nmrsync/blob/main/input/sample_input"; exit 1; }
+    [[ -z "$SkipFlag"        ]] && { echo "SkipFlag is empty"; exit 1; }
+    [[ -z "$RsyncOptions_1"  ]] && { echo "RsyncOptions is empty. Input file may be old format. See: https://github.com/greenwoodad/nmrsync/blob/main/input/sample_input"; exit 1; }
+
+    InputPath="$ScriptsPath/input"
+    LogPath="$ScriptsPath/log"
+
+    # /tmp is cleared on reboot, preventing stale locks after crashes/reboots.
+    LockFile="/tmp/nmrsync.lock"
+
+    mkdir -p "$LogPath"  # ensure log directory exists before any writes
+
+    # Build the find age argument
+    case "$Timescale" in
+        day) Age="-mtime -${AgeNum}" ;;
+        hr)  Age="-mmin -$(( 60 * AgeNum ))" ;;
+        min) Age="-mmin -${AgeNum}" ;;
+        *)   echo "$Timescale is not a valid timescale -- use day, hr, or min. Exiting."; exit 1 ;;
+    esac
+
+    [[ "$VerboseFlag" == 'y' ]] && echo "Copying data $AgeNum $Timescale old and newer."
+}
+
+# Acquire an atomic file-based lock.
+# The lock file contains the PID of the process holding the lock.
+# If the lock is already held, retry every 15 seconds for ~5 minutes.
+#
+# A separate alert-state file tracks repeated lock timeouts across cron
+# invocations so that a persistent problem does not generate endless emails.
+function acquire_lock() {
+    local attempts=0
+    local max_attempts=20
+    local retry_seconds=15
+    local alert_count=0
+    local max_alerts=5
+
     while true; do
-        if mkdir "$LockFile" 2>/dev/null; then
-            return 0 # Lock successfully acquired
-        else
-            echo "Lock file exists, waiting..."
-            sleep 15 # Wait for 15 seconds before retrying
+        # noclobber (-C) makes creation of an existing regular file fail
+        # atomically. This gives us a reliable lock without needing mkdir.
+        if ( set -C; echo "$$" > "$LockFile" ) 2>/dev/null; then
+
+            # We successfully acquired the lock, so any previous sequence
+            # of lock-timeout alerts is now over.
+            rm -f "${LockFile}.alerts"
+
+            return 0
         fi
+
+        attempts=$(( attempts + 1 ))
+
+        if (( attempts > max_attempts )); then
+
+            # Read the persistent alert count, if one exists.
+            if [[ -f "${LockFile}.alerts" ]]; then
+                read -r alert_count < "${LockFile}.alerts" || alert_count=0
+            fi
+
+            alert_count=$(( alert_count + 1 ))
+
+            # Save the new count for the next cron invocation.
+            printf '%s\n' "$alert_count" > "${LockFile}.alerts"
+
+            # Try to identify the process currently holding the lock.
+            local lock_pid="unknown"
+            if [[ -f "$LockFile" ]]; then
+                read -r lock_pid < "$LockFile" || lock_pid="unknown"
+            fi
+
+            if (( alert_count < max_alerts )); then
+
+                echo "nmrsync lock timeout after $(( max_attempts * retry_seconds ))s. Lock is at $LockFile. PID: $lock_pid." >&2
+
+                Send_Plain_Email "$ManagerEmail" \
+                    "nmrsync lock timeout on $(hostname)" \
+                    "nmrsync on $(hostname) could not run after $(( max_attempts * retry_seconds )) seconds because of a possible earlier instance of nmrsync.
+
+This is lock timeout alert $alert_count of $max_alerts.
+
+The lock file is:
+$LockFile
+
+The PID recorded in the lock file is:
+$lock_pid
+
+If no nmrsync process is currently running (test with ps -ef | grep nmrsync), the lock file at $LockFile can be removed manually.
+
+Further lock-timeout emails will be sent for up to $(( max_alerts - alert_count )) more consecutive timeout events."
+
+            else
+
+                echo "nmrsync lock problem persists. This is the final lock-timeout alert." >&2
+
+                Send_Plain_Email "$ManagerEmail" \
+                    "nmrsync lock problem persists on $(hostname)" \
+                    "nmrsync on $(hostname) has been unable to run after $max_alerts consecutive cron invocations because of a possible earlier instance of nmrsync.
+
+The lock file is:
+$LockFile
+
+The PID recorded in the lock file is:
+$lock_pid
+
+nmrsync will now STOP SENDING LOCK-TIMEOUT EMAILS until the earlier instance finishes or the lock file is deleted.
+
+If no nmrsync process is currently running (test with ps -ef | grep nmrsync), the lock file at $LockFile can be removed manually.
+
+This is the final alert for this lock incident."
+
+            fi
+
+            exit 1
+        fi
+
+        echo "Lock exists ($LockFile), waiting... (attempt $attempts/$max_attempts)"
+        sleep "$retry_seconds"
     done
 }
 
-# Function to release the lock
-release_lock() {
-    rmdir "$LockFile" 2>/dev/null
+# Release the lock.
+# The alert-state file is deliberately NOT removed here; it is removed
+# by acquire_lock when a subsequent invocation successfully obtains the lock.
+# This allows repeated failed cron invocations to share the alert count.
+function release_lock() {
+    rm -f "$LockFile"
 }
 
+# Parse instrument-specific line from the input file
+function get_instrumentinput() {
+    local InstrumentLine
+    InstrumentLine=$(grep -w "^$Instrument" <<< "$Input")
 
-#This function parses the instrument-specific lines in the input file.
-function get_instrumentinput () {
+    nmrFolderFlag=$(echo "$InstrumentLine"       | cut -f2)
+    sortbyuserFlag=$(echo "$InstrumentLine"      | cut -f3)
+    SourceDataPath=$(echo "$InstrumentLine"      | cut -f4)
+    DestinationDataPath=$(echo "$InstrumentLine" | cut -f5)
+    SSHAlias=$(echo "$InstrumentLine"            | cut -f6)
+    RemoteUser=$(echo "$InstrumentLine"          | cut -f7)
 
-        #Get paths and other variables from Input
-        InstrumentLine=$(grep -w "^$Instrument" <<< "$Input" ) #Instrument line in input file
-        nmrFolderFlag=$(echo "$InstrumentLine" | cut -f 2 ) #Flag that indicates whether datasets are contained within an 'nmr' folder in the user folder or just the user folder
-        sortbyuserFlag=$(echo "$InstrumentLine" | cut -f 3 ) #Flag that indicates whether transferred data should be restructured to have $Instrument folders organized within a folder named $Current_Username
-        SourceDataPath=$(echo "$InstrumentLine" | cut -f 4 ) #Top directory of data file structure on the source machine
-        DestinationDataPath=$(echo "$InstrumentLine" | cut -f 5 ) #Top directory of data file structure on the destination machine
-        SSHAlias=$(echo "$InstrumentLine" | cut -f 6 ) #SSH alias for instrument (optional)
-        RemoteUser=$(echo "$InstrumentLine" | cut -f 7 ) #Remote user you will be SSHing to instrument computer as (optional)
+    [[ -z "$DestinationDataPath" ]] && { echo "DestinationDataPath is empty for $Instrument"; exit 1; }
 
+    if ! [[ "$nmrFolderFlag" == 'y' || "$nmrFolderFlag" == 'n' ]]; then
+        echo "nmrFolderFlag not set correctly for $Instrument."
+        echo "Input file may be old format. See: https://github.com/greenwoodad/nmrsync/blob/main/input/sample_input"
+        exit 1
+    fi
 
-        #Exit if there aren't at least 5 entries in the Instrument line in $Input
-        [[ -z "$DestinationDataPath" ]] && { echo "DestinationDataPath is empty" ; exit 1; }
+    [[ -n "$RemoteUser" && -z "$SSHAlias" ]] && { echo "RemoteUser set but SSHAlias missing for $Instrument"; exit 1; }
 
-        #Exit if $nmrFolderFlag isn't y or n (in which case it's probably an old input file)
-        if ! [[ "$nmrFolderFlag" == 'y'  || "$nmrFolderFlag" == 'n' ]]; then
-                echo "nmrfolderflag is $nmrFolderFlag for $Instrument"
-                echo "nmrFolderFlag not set correctly. Input file may be old format. See new format at: https://github.com/greenwoodad/nmrsync/blob/main/input/sample_input" ; exit 1;
-        fi
+    # Determine local vs. SSH transfer
+    LocalFlag='n'
+    [[ -z "$RemoteUser" ]] && LocalFlag='y'
+    [[ "$VerboseFlag" == 'y' && "$LocalFlag" == 'y' ]] && echo "RemoteUser is empty; copying in local mode."
 
-        [[ "$VerboseFlag" == 'y' && "$sortbyuserFlag" == 'y' ]] && {    echo "Data will be re-organized into user folders." ; }
+    # Log/list file paths
+    SyncFileCurrent="$LogPath/synclist.$Instrument.current"
+    SyncFileOld="$LogPath/synclist.$Instrument.old"
+    SyncFile="$LogPath/synclist.$Instrument"
+    SkipFileNew="$LogPath/skiplist.$Instrument.new"
+    SkipFileOld="$LogPath/skiplist.$Instrument.old"
+    ExcludeList="$InputPath/excludelist.$Instrument"
+    SyncFileUserSpecific="$LogPath/synclist.$Instrument.User"
+    SkipFileUserSpecific="$LogPath/skiplist.$Instrument.User"
 
-
-        #Determine if the rsync will use SSH or be local
-        LocalFlag='n'
-        [[ -z "$RemoteUser" ]] && { LocalFlag='y'; }
-        [[ "$VerboseFlag" == 'y' && "$LocalFlag" == 'y' ]] && { echo "RemoteUser is empty, copying in local mode" ; }
-
-        #Names of sync and skip lists in the log folder
-        SyncFileCurrent="$LogPath/synclist.$Instrument.current"
-        SyncFileOld="$LogPath/synclist.$Instrument.old"
-        SyncFile="$LogPath/synclist.$Instrument"
-        SkipFileNew="$LogPath/skiplist.$Instrument.new"
-        SkipFileOld="$LogPath/skiplist.$Instrument.old"
-        ExcludeList="$InputPath/excludelist.$Instrument" #This is another list of things to exclude from sync,
-        #customizable by instrument but by default contains filenames of processed data (1i 1r etc)
-        SyncFileUserSpecific="$LogPath/synclist.$Instrument.User" #Used when re-organizing data structure by username
-        SkipFileUserSpecific="$LogPath/skiplist.$Instrument.User" #Used when re-organizing data structure by username
-
-        #If there's no instrument-specific excludelist, make one using the default file
-        if [[ ! -f "$ExcludeList" && "$ExcludeFlag" == 'y' ]]; then
-                if [[ -f "$InputPath/excludelist" ]]; then
-                        cp "$InputPath/excludelist" "$ExcludeList"
-                        [[ "$VerboseFlag" == 'y' ]] && {        echo "Using default $InputPath/excludelist and copying to $ExcludeList." ; }
-                else
-                        echo "$ExcludeList and $InputPath/excludelist are both missing! Exiting."
-                        exit 1
-                fi
-        fi
-
-}
-
-#This function generates a skipfile containing names of spectra to not skip
-function make_skipfile () {
-
-        if [[ "$LocalFlag" == 'y' ]]; then
-
-                if [[ "$SkipFlag" != "period" ]]; then
-
-                        #generate a list of duplicate file names on $Instrument differing only in case
-                        cd "$SourceDataPath"; find "$SourceDataPath"/*$nmrFolder/ -maxdepth 1 -name .svn -type d -prune -false -o -print | perl -ne                 \
-                        \''push @{$f{lc($_)}}, $_; END{map{print @{$f{$_}}} grep {@{$f{$_}}>1} sort keys %f}'\' | cat > "$SkipFileNew"
-                fi
-
-                if [[ "$SkipFlag" != "dup" ]]; then
-                        #add to the list any file names that end in a period
-                        cd "$SourceDataPath"; find "$SourceDataPath"/*$nmrFolder/*. -maxdepth 0 -type d 2> /dev/null | cat >> "$SkipFileNew"
-                fi
-
+    # Fall back to default excludelist if instrument-specific one is absent
+    if [[ ! -f "$ExcludeList" && "$ExcludeFlag" == 'y' ]]; then
+        if [[ -f "$InputPath/excludelist" ]]; then
+            cp "$InputPath/excludelist" "$ExcludeList"
+            [[ "$VerboseFlag" == 'y' ]] && echo "Using default excludelist; copied to $ExcludeList."
         else
-
-                if [[ "$SkipFlag" != "period" ]]; then
-                        #generate a list of duplicate file names on $Instrument differing only in case
-                        "${SSH_cmd[@]}" "cd $SourceDataPath; find $SourceDataPath/*$nmrFolder/ -maxdepth 1 -name .svn -type d -prune -false -o -print | perl -ne "          \
-                        \''push @{$f{lc($_)}}, $_; END{map{print @{$f{$_}}} grep {@{$f{$_}}>1} sort keys %f}'\' | cat > "$SkipFileNew"
-                fi
-
-                if [[ "$SkipFlag" != "dup" ]]; then
-                #add to the list any file names that end in a period
-                        "${SSH_cmd[@]}" "cd $SourceDataPath; find $SourceDataPath/*$nmrFolder/*. -maxdepth 0 -type d 2> /dev/null" | cat >> "$SkipFileNew"
-                fi
-
+            echo "$ExcludeList and $InputPath/excludelist are both missing. Exiting."
+            exit 1
         fi
-
-
-        #get rid of full path and remove the starting / skiplist
-        sed -e "s^$SourceDataPath^^g" -i "$SkipFileNew"
-        sed -e 's/^\///' -i "$SkipFileNew"
-
-        #check if contents are the same in old and new skipfiles, if not, send an email alerting NMR Manager
-        touch "$SkipFileOld" # in case the file does not exist
-        if ! cmp -s "$SkipFileNew" "$SkipFileOld"; then
-                cp "$SkipFileNew" "$SkipFileOld" #Replace old skipfile with new one
-                SkipFileContents=$(cat $SkipFileNew)
-                if ! [[ "$SkipFileContents" == "" ]]; then #don't bother if the current SkipFile is empty
-                        [[ "$VerboseFlag" == 'y' ]] && {        echo "Some spectra not synced: $SkipFileContents" ; }
-                        Send_Email "$ManagerEmail" "emailtxt_skips" "Duplicate or *. folder name"
-                fi
-        fi
-
-        #clear the new SkipFileNew since we just need one, $SkipFileOld
-        > "$SkipFileNew"
+    fi
 }
 
-#This function generates a syncfile containing names of spectra to sync
-function make_syncfile () {
+# Build the skip file (folders with duplicate case-insensitive names or ending in a period)
+function make_skipfile() {
+    > "$SkipFileNew"
 
-        if [[ "$LocalFlag" == 'y' ]]; then
-
-                #generate, then transfer a list of user directories ($SyncFile) that have changed recently (in the last $AgeNum $Timescales)
-                #on $Instrument data folder. Order the experiments in the order that they were acquired
-                cd "$SourceDataPath"; find * -maxdepth $MaxDepthNMR -type d $Age -printf '%T@\t%Tc %6k KiB %p\n' | sort -n | cut -f 2-                                      \
-                | grep -o ' KiB .*' | sed -e 's^ KiB ^^g' | cat > "$SyncFile"
-
-        else
-
-                #generate, then transfer a list of user directories ($SyncFile) that have changed recently (in the last $AgeNum $Timescales)
-                #on $Instrument data folder. Order the experiments in the order that they were acquired
-                "${SSH_cmd[@]}" "cd $SourceDataPath; find * -maxdepth $MaxDepthNMR -type d $Age -printf '%T@\t%Tc %6k KiB %p\n' | sort -n | cut -f 2- "                                     \
-                "| grep -o ' KiB .*' | sed -e 's^ KiB ^^g'" | cat > "$SyncFile"
-
+    if [[ "$LocalFlag" == 'y' ]]; then
+        if [[ "$SkipFlag" != "period" ]]; then
+            find "$SourceDataPath"/*"$nmrFolder"/ -maxdepth 1 \
+                \( -name .svn -type d -prune \) -o -print \
+                | perl -ne 'push @{$f{lc($_)}}, $_; END{map{print @{$f{$_}}} grep {@{$f{$_}}>1} sort keys %f}' \
+                >> "$SkipFileNew" || true
         fi
-
-        #clean up the $SyncFile
-        sed -i '/^\.$/d' "$SyncFile" #get rid of the "." directory
-        sed -i '/\/nmr$/d' "$SyncFile" #removes lines ending in /nmr
-        sed -i '/\//!d' "$SyncFile" #removes lines lacking / character (just username, no dataset)
-        sed -i '$!N; /^\(.*\)\n\1$/!P; D' "$SyncFile" #removes consecutive duplicate lines
-        sed -i '/^data/d' "$SyncFile" #remove lines starting with 'data' as this would cause issues with topspin vs iconnmr data in some contexts
-
-        #prepare the $SyncFileCurrent (synclist.Instrument.current)
-
-        > "$SyncFileCurrent" #clear $SyncFileCurrent
-
-        cat "$SyncFile" >> "$SyncFileCurrent" #put the contents of $SyncFile at the end of the $SyncFileCurrent
-        sed -i '1!G;h;$!d' "$SyncFileCurrent" #reverse order of $SyncFileCurrent
-        perl -i -ne 'print if ! $x{$_}++' "$SyncFileCurrent" #removes nonconsecutive duplicate lines, saving "first" instance
-        sed -i '1!G;h;$!d' "$SyncFileCurrent" #reverse order of $SyncFileCurrent
-        sed -i '/^$/d' "$SyncFileCurrent" # remove empty lines from $SyncFileCurrent
-        Usernames=$(cat "$SyncFileCurrent" | cut -f 1 -d "/" ) #just the usernames
-
-        if [[ "$SkipFlag" != "none" ]]; then
-                grep -v -x -f "$SkipFileOld" "$SyncFileCurrent" > "$SyncFile" # remove from syncfile lines present in skipfile
-                cp "$SyncFile" "$SyncFileCurrent" #clear synclist.$Instrument" from log folder
-                > "$SyncFile"
-        else
-                > "$SyncFile" #clear synclist.$Instrument" in log folder
+        if [[ "$SkipFlag" != "dup" ]]; then
+            find "$SourceDataPath"/*"$nmrFolder"/*. -maxdepth 0 -type d 2>/dev/null \
+                >> "$SkipFileNew" || true
         fi
+    else
+        if [[ "$SkipFlag" != "period" ]]; then
+            # \$_ and \$f are escaped so bash passes literal $_ and $f to the remote shell for Perl
+            "${SSH_cmd[@]}" \
+                "find $SourceDataPath/*$nmrFolder/ -maxdepth 1 \
+                 \( -name .svn -type d -prune \) -o -print \
+                 | perl -ne 'push @{\$f{lc(\$_)}}, \$_; END{map{print @{\$f{\$_}}} grep {@{\$f{\$_}}>1} sort keys %f}'" \
+                >> "$SkipFileNew" || true
+        fi
+        if [[ "$SkipFlag" != "dup" ]]; then
+            "${SSH_cmd[@]}" \
+                "find $SourceDataPath/*$nmrFolder/*. -maxdepth 0 -type d 2>/dev/null || true" \
+                >> "$SkipFileNew" || true
+        fi
+    fi
 
+    # Strip leading SourceDataPath prefix and leading slash
+    sed -i "s|$SourceDataPath||g; s|^/||" "$SkipFileNew"
+
+    # Email manager if skip list has changed and is non-empty
+    touch "$SkipFileOld"
+    if ! cmp -s "$SkipFileNew" "$SkipFileOld"; then
+        cp "$SkipFileNew" "$SkipFileOld"
+        local SkipFileContents
+        SkipFileContents=$(cat "$SkipFileNew")
+        if [[ -n "$SkipFileContents" ]]; then
+            [[ "$VerboseFlag" == 'y' ]] && echo "Some spectra not synced: $SkipFileContents"
+            Send_Email "$ManagerEmail" "emailtxt_skips" "Duplicate or *. folder name"
+        fi
+    fi
+
+    > "$SkipFileNew"  # clear; $SkipFileOld is the active list
 }
 
-#This function makes a syncfile compatible with the "include-from" rsync option
-function make_includefromsyncfile () {
+# Build the sync file (list of recently modified experiment directories)
+function make_syncfile() {
+    if [[ "$LocalFlag" == 'y' ]]; then
+        # Wrap entire pipeline in a subshell so pipefail does not abort on grep no-match
+        (
+            cd "$SourceDataPath" 2>/dev/null && \
+            find * -maxdepth "$MaxDepthNMR" -type d $Age \
+                -printf '%T@\t%Tc %6k KiB %p\n' 2>/dev/null | \
+            sort -n | cut -f2- | grep -o ' KiB .*' | sed 's^ KiB ^^g' || true
+        ) > "$SyncFile"
+    else
+        # Run entire pipeline on remote machine via SSH
+        "${SSH_cmd[@]}" \
+            "cd $SourceDataPath && find * -maxdepth $MaxDepthNMR -type d $Age -printf '%T@\t%Tc %6k KiB %p\n' | sort -n | cut -f2- | grep -o ' KiB .*' | sed 's^ KiB ^^g'" \
+            > "$SyncFile" || true
+    fi
 
-        IncludeFromSyncFile="$LogPath"/synclist."$Instrument".includefrom #Sync file compatible with --include-from
-        Usernames=$(cat "$SyncFileCurrent" | cut -f 1 -d "/" ) #just the usernames
-        PlusNMR=$(echo "$Usernames" | sed -e 's/$/\/nmr/') #usernames plus /nmr
-        PlusStars=$(cat "$SyncFileCurrent" | sed -e 's/$/\/***/') #syncfile plus /***
-        echo "$PlusStars" > "$IncludeFromSyncFile"; cat "$SyncFileCurrent" >> "$IncludeFromSyncFile"; echo "$Usernames" >> "$IncludeFromSyncFile"
-        echo "$PlusNMR" >> "$IncludeFromSyncFile"; sed -i 's/^/+ /' "$IncludeFromSyncFile"; echo '- *' >> "$IncludeFromSyncFile"
-        perl -i -ne 'print if ! $x{$_}++' "$IncludeFromSyncFile" #removes nonconsecutive duplicate lines
+    # Clean up the raw sync list
+    sed -i '/^\.$/d'       "$SyncFile"   # remove bare "."
+    sed -i '/\/nmr$/d'     "$SyncFile"   # remove lines ending in /nmr
+    sed -i '/\//!d'        "$SyncFile"   # require at least one "/" (username/dataset)
+    sed -i '/^data/d'      "$SyncFile"   # remove lines starting with 'data'
+    sed -i '$!N; /^\(.*\)\n\1$/!P; D' "$SyncFile"  # remove consecutive duplicates
 
+    # Deduplicate while preserving order
+    > "$SyncFileCurrent"
+    cat "$SyncFile" >> "$SyncFileCurrent"
+    awk '!seen[$0]++' "$SyncFileCurrent" > "$SyncFile"
+    mv "$SyncFile" "$SyncFileCurrent"
+    sed -i '/^$/d' "$SyncFileCurrent"
+
+    if [[ "$SkipFlag" != "none" ]]; then
+        grep -v -x -f "$SkipFileOld" "$SyncFileCurrent" > "$SyncFile" || true
+        mv "$SyncFile" "$SyncFileCurrent"
+    fi
+    > "$SyncFile"  # clear working file; $SyncFileCurrent is the active list
 }
 
-## Main body of script
+# Build an --include-from compatible sync file for older rsync versions
+function make_includefromsyncfile() {
+    IncludeFromSyncFile="$LogPath/synclist.$Instrument.includefrom"
+    local usernames plusstars
+    usernames=$(cut -f1 -d'/' "$SyncFileCurrent")
+    plusstars=$(sed 's|$|/***|' "$SyncFileCurrent")
 
-check_dependencies #check for dependencies
+    {
+        echo "$plusstars"
+        cat "$SyncFileCurrent"
+        echo "$usernames"
+        if [[ "$nmrFolderFlag" == 'y' ]]; then
+            echo "$usernames" | sed 's|$|/nmr|'
+        fi
+    } | awk '!seen[$0]++' | sed 's|^|+ |' > "$IncludeFromSyncFile"
+    echo '- *' >> "$IncludeFromSyncFile"
+}
 
-parse_flags "$@" #function above
+## ─── Main ────────────────────────────────────────────────────────────────────
 
-#Only proceed if input file is provided
-if [[ "${Input-}" != "" && -f "${Input-}" ]]; then
-        [[ "$VerboseFlag" == 'y' ]] && { echo "Input file is $Input." ; }
-else
-    echo "No valid input file ("${Input-}" not provided or does not exist)."
+check_dependencies
+parse_flags "$@"
+
+# Validate input file
+if [[ -z "${Input-}" || ! -f "${Input-}" ]]; then
+    echo "No valid input file (\"${Input-}\" not provided or does not exist)."
     echo ""
     Show_Usage
     exit 1
 fi
+[[ "$VerboseFlag" == 'y' ]] && echo "Input file is $Input."
 
-#Parse the top of the input file
-
-parse_input "$Input" #function above
-
-#Check if script is currently running and wait if so
+parse_input "$Input"
 
 acquire_lock
+trap 'release_lock' EXIT  # always release lock, even on error
 
-#Make the LogPath if it doesn't exist
+# Get local rsync protocol version
+RsyncVer=$(rsync --version | grep -o "protocol version.*" | cut -d' ' -f3)
 
-mkdir -p "$LogPath"
+# Loop through all instruments
+while IFS= read -r Instrument <&10; do
 
-#Get the rsync protocol version on the local machine
+    get_instrumentinput
 
-RsyncVer=$(rsync --version | grep -o "protocol version.*" | cut -d ' ' -f 3)
+    # ── SSH setup ──────────────────────────────────────────────────────────
+    SSH_cmd=()
+    ProtectArgsOK=0
+    FilesFromOK=0
 
-#Loop through all the instruments in the input file and sync data from each one
-while IFS= read -r -u10 Instrument ; do
-
-        #get instrument-specific input file info
-        get_instrumentinput #function above
-
-        #open a SSH session with ControlPersist=yes if in manual mode
-
-        if [[ "$ManualFlag" == "y" ]]; then
-                if [[ "$LocalFlag" == 'y' ]]; then
-                        echo "No SSH information given but ManualFlag is y, do you want a local copy or do you need to add SSHAlias and RemoteUser?"
-                        exit 1;
-                else
-                        mkdir -p ~/.ssh/sockets/
-                        SSH_cmd=(ssh -o 'ControlPath=~/.ssh/sockets/%r@%h-%p' "$RemoteUser@$SSHAlias")
-                        NotUsed=$(${SSH_cmd[@]:0:3} -o ControlMaster=yes -o ControlPersist=yes ${SSH_cmd[3]} pwd )
-                fi
+    if [[ "$ManualFlag" == 'y' ]]; then
+        if [[ "$LocalFlag" == 'y' ]]; then
+            echo "ManualFlag is 'y' but no SSHAlias/RemoteUser given. Use local mode or add SSH info."
+            exit 1
+        fi
+        mkdir -p "$HOME/.ssh/sockets/"
+        SSH_cmd=(ssh -o "ControlPath=$HOME/.ssh/sockets/%r@%h-%p" -o ConnectTimeout=30 "$RemoteUser@$SSHAlias")
+        # Open a persistent master connection
+        "${SSH_cmd[@]:0:5}" -o ControlMaster=yes -o ControlPersist=yes "${SSH_cmd[5]}" pwd >/dev/null
+    else
+        if [[ "$LocalFlag" == 'n' ]]; then
+            SSH_cmd=(ssh -o ConnectTimeout=30 "$RemoteUser@$SSHAlias")
         else
-                if [[ "$LocalFlag" == 'n' ]]; then
-                        SSH_cmd=(ssh "$RemoteUser@$SSHAlias")
-                else
-                        [[ "$VerboseFlag" == 'y' ]] && {        echo "Local transfer" ; }
-                fi
+            [[ "$VerboseFlag" == 'y' ]] && echo "Local transfer."
+        fi
+    fi
+
+    # ── nmr folder depth ───────────────────────────────────────────────────
+    if [[ "$nmrFolderFlag" == 'n' ]]; then
+        nmrFolder=''
+        nmrstring=''
+        MaxDepthNMR=1
+    else
+        nmrFolder='/nmr'
+        nmrstring='/nmr'
+        MaxDepthNMR=2
+    fi
+
+    > "$SkipFileNew"
+
+    [[ "$SkipFlag" != "none" ]] && make_skipfile
+    [[ "$FullFlag"  != "y"   ]] && make_syncfile
+
+    if [[ -s "$SyncFileCurrent" || "$FullFlag" == "y" ]]; then
+
+        # ── rsync option assembly ──────────────────────────────────────────
+
+        # Detect feature support (local and remote)
+        if [[ "$LocalFlag" == 'y' ]]; then
+            rsync --help 2>&1 | grep -q -- '--protect-args' && ProtectArgsOK=1 || true
+            rsync --help 2>&1 | grep -q -- '--files-from'   && FilesFromOK=1   || true
+            Ver="$RsyncVer"
+        else
+            "${SSH_cmd[@]}" "rsync --help 2>&1 | grep -q -- '--protect-args'" 2>/dev/null \
+                && ProtectArgsOK=1 || true
+            "${SSH_cmd[@]}" "rsync --help 2>&1 | grep -q -- '--files-from'" 2>/dev/null \
+                && FilesFromOK=1 || true
+            RemoteRsyncVer=$("${SSH_cmd[@]}" "rsync --version | grep -o 'protocol version.*' | cut -d' ' -f3")
+            if [[ "$RsyncVer" -gt "$RemoteRsyncVer" ]]; then
+                Ver="$RemoteRsyncVer"
+            else
+                Ver="$RsyncVer"
+            fi
         fi
 
-        #Define remote data path to search (with or without /nmr depending on nmrFolderFlag)
+        RsyncOptions_0=(--protocol="$Ver")
 
-        if [[ "$nmrFolderFlag" == 'n' ]]; then
-                nmrFolder=''
-                MaxDepthNMR=1
-        else
-                nmrFolder='/nmr'
-                MaxDepthNMR=2
+        # Split RsyncOptions_1 string safely into array
+        read -ra RsyncInstrOpts_1 <<< "$RsyncOptions_1"
+
+        # Remove --protect-args if remote rsync doesn't support it
+        if (( ProtectArgsOK == 0 )); then
+            filtered=()
+            for opt in "${RsyncInstrOpts_1[@]}"; do
+                [[ "$opt" != "--protect-args" ]] && filtered+=("$opt")
+            done
+            RsyncInstrOpts_1=("${filtered[@]}")
         fi
 
-        >"$SkipFileNew" #empty skipfile
+        [[ "$ExcludeFlag" != 'n' ]] && RsyncOptions_0+=(--exclude-from="$ExcludeList")
 
         if [[ "$SkipFlag" != "none" ]]; then
-                #make the skipfile
-                make_skipfile   #function above
-        fi
-
-        if [[ "$FullFlag" != "y" ]]; then
-                #make the syncfile
-                make_syncfile    #function above
-        fi
-
-        #if the syncfile is not empty (or FullFlag is y) sync files from the folders specified in the syncfile
-        if [[ -s "$SyncFileCurrent" || "$FullFlag" == "y" ]]; then
-
-                if [[ "$LocalFlag" == 'y' ]]; then
-                        Ver="$RsyncVer"
-                        ProtectArgs=$( man rsync | grep protect-args | cat )
-                        FilesFrom=$(man rsync | grep files-from | cat )
-                else
-                        #Back-compatibility stuff for old rsync
-                        #First, determine whether remote machine rsync has files-from as a possible option
-                        FilesFrom=$("${SSH_cmd[@]}" "man rsync | grep files-from" | cat )
-
-                        #Check whether --protect-args is an option as well
-                        ProtectArgs=$("${SSH_cmd[@]}" "man rsync | grep protect-args" | cat )
-
-                        #Get the exact rsync protocol version from the remote machine
-                        RemoteRsyncVer=$("${SSH_cmd[@]}" "rsync --version | grep -o 'protocol version.*' | cut -d ' ' -f 3")
-
-                        if [[ "$RsyncVer" -gt "$RemoteRsyncVer" ]]; then
-                                Ver="$RemoteRsyncVer"  #version to actually use
-                        else
-                                Ver="$RsyncVer"           #version to actually use
-                        fi
-                fi
-
-                RsyncOptions_0=(--protocol="$Ver") #first rsync option
-
-                RsyncInstrOpts_1=() #empty the array
-
-                if [[ "$ProtectArgs" == "" ]]; then  #remove --protect-args from rsync options if it's not compatible with remote rsync version
-
-                        RsyncInstrOpts_1str=$(echo $RsyncOptions_1 | sed 's/--protect-args//g')
-                        RsyncInstrOpts_1=($RsyncInstrOpts_1str) # split into an array
-
-                else
-                        RsyncInstrOpts_1=($RsyncOptions_1) # split into an array
-                fi
-
-                if [[ "$FilesFrom" == "" ]]; then #if $FilesFrom is empty, then we need to make a more complex syncfile, "$IncludeFromSyncFile"
-                        make_includefromsyncfile                #function above
-                fi
-
-                if [[ "$ExcludeFlag" != "n" ]]; then
-                        RsyncOptions_0+=(--exclude-from="$ExcludeList")
-                fi
-
-                if [[ "$SkipFlag" != "none" ]]; then
-                        if [[ "$sortbyuserFlag" == "y" ]]; then
-                                ##we're using $SkipFileUserSpecific now
-                                RsyncOptions_0+=(--exclude-from="$SkipFileUserSpecific")
-                        else
-                                RsyncOptions_0+=(--exclude-from="$SkipFileOld")
-                        fi
-
-                fi
-
-                if [[ "$FullFlag" != "y" && "$FilesFrom" == "" ]]; then
-
-            if [[ "$sortbyuserFlag" == "y" ]]; then
-                                echo "Sort by user not currently supported with your version of rsync--exiting"
-                                exit 1
+            if [[ "$sortbyuserFlag" == 'y' ]]; then
+                RsyncOptions_0+=(--exclude-from="$SkipFileUserSpecific")
             else
+                RsyncOptions_0+=(--exclude-from="$SkipFileOld")
+            fi
+        fi
+
+        if [[ "$FullFlag" != 'y' ]]; then
+            if (( FilesFromOK == 0 )); then
+                if [[ "$sortbyuserFlag" == 'y' ]]; then
+                    echo "Sort-by-user is not supported with your version of rsync. Exiting."
+                    exit 1
+                fi
+                make_includefromsyncfile
                 RsyncOptions_0+=(--include-from="$IncludeFromSyncFile")
+            else
+                if [[ "$sortbyuserFlag" == 'y' ]]; then
+                    RsyncOptions_0+=(--files-from="$SyncFileUserSpecific")
+                else
+                    RsyncOptions_0+=(--files-from="$SyncFileCurrent")
+                fi
+            fi
+        fi
+
+        RsyncInstrOpts_1+=("${RsyncOptions_0[@]}")
+
+        # ── Sync ──────────────────────────────────────────────────────────
+
+        [[ "$VerboseFlag" == 'y' ]] && echo "Syncing from $Instrument to $DestinationDataPath"
+        [[ "$VerboseFlag" == 'y' && "$sortbyuserFlag" == 'y' ]] && echo "Data will be re-organized into user folders."
+
+        if [[ "$sortbyuserFlag" == 'y' ]]; then
+
+            Usernames_unique=$(cut -f1 -d'/' "$SyncFileCurrent" | sort -u)
+
+            while IFS= read -r Current_Username; do
+
+                # Per-user sync and skip lists (strip username/nmr prefix)
+                grep "^$Current_Username/" "$SyncFileCurrent" \
+                    | sed "s|^$Current_Username$nmrstring/||" > "$SyncFileUserSpecific" || true
+                grep "^$Current_Username/" "$SkipFileOld" \
+                    | sed "s|^$Current_Username$nmrstring/||" > "$SkipFileUserSpecific" || true
+
+                dest="$DestinationDataPath/$Current_Username/$Instrument/"
+                mkdir -p "$dest"
+                [[ "$VerboseFlag" == 'y' ]] && \
+                    echo "Syncing $SourceDataPath/$Current_Username$nmrstring on $Instrument -> $dest"
+
+                if [[ "$ManualFlag" == 'y' ]]; then
+                    rsync "${RsyncInstrOpts_1[@]}" \
+                        -e "ssh -o ControlPath=$HOME/.ssh/sockets/%r@%h-%p -o ConnectTimeout=30" \
+                        "$RemoteUser@$SSHAlias:$SourceDataPath/$Current_Username$nmrstring/" \
+                        "$dest"
+                elif [[ "$LocalFlag" == 'y' ]]; then
+                    rsync "${RsyncInstrOpts_1[@]}" \
+                        "$SourceDataPath/$Current_Username$nmrstring/" \
+                        "$dest"
+                else
+                    rsync "${RsyncInstrOpts_1[@]}" \
+                        -e "ssh -o ConnectTimeout=30" \
+                        "$RemoteUser@$SSHAlias:$SourceDataPath/$Current_Username$nmrstring/" \
+                        "$dest"
+                fi
+
+            done <<< "$Usernames_unique"
+
+        else
+
+            mkdir -p "$DestinationDataPath"
+            [[ "$VerboseFlag" == 'y' ]] && \
+                echo "Syncing $SourceDataPath on $Instrument -> $DestinationDataPath"
+
+            if [[ "$ManualFlag" == 'y' ]]; then
+                rsync "${RsyncInstrOpts_1[@]}" \
+                    -e "ssh -o ControlPath=$HOME/.ssh/sockets/%r@%h-%p -o ConnectTimeout=30" \
+                    "$RemoteUser@$SSHAlias:$SourceDataPath/" \
+                    "$DestinationDataPath/"
+            elif [[ "$LocalFlag" == 'y' ]]; then
+                rsync "${RsyncInstrOpts_1[@]}" \
+                    "$SourceDataPath/" \
+                    "$DestinationDataPath/"
+            else
+                rsync "${RsyncInstrOpts_1[@]}" \
+                    -e "ssh -o ConnectTimeout=30" \
+                    "$RemoteUser@$SSHAlias:$SourceDataPath/" \
+                    "$DestinationDataPath/"
             fi
 
-                elif [[ "$FullFlag" != "y" ]]; then
-                if [[ "$sortbyuserFlag" == "y" ]]; then
-            ##we're using $SyncFileUserSpecific now
-                                RsyncOptions_0+=(--files-from="$SyncFileUserSpecific")
-                        else
-                                RsyncOptions_0+=(--files-from="$SyncFileCurrent")
-                        fi
-                fi
-
-                if [[ "$nmrFolderFlag" == "y" ]]; then
-                        nmrstring='/nmr'
-                        nmrstring2='\/nmr'
-                else
-                        nmrstring=''
-                        nmrstring2=''
-                fi
-
-                ## sync data over
-
-                RsyncInstrOpts_1+=(${RsyncOptions_0[@]})
-
-                        if [[ "$sortbyuserFlag" == "y" ]]; then
-
-                                Usernames_unique=$(echo -e "${Usernames// /\\n}" | sort -u)
-
-                                for Current_Username in $Usernames_unique
-                                do
-
-                                #make a file with just the spectra in nmr of that username (grep $Current_Username $SyncFileCurrent | cut some stuff)
-                                grep "$Current_Username" "$SyncFileCurrent" > "$SyncFileUserSpecific"
-                                sed -i 's/'"$Current_Username$nmrstring2"'\///' "$SyncFileUserSpecific"
-
-                                #make a file with just the skipped spectra in nmr of that username (grep $Current_Username $SyncFileCurrent | cut some stuff)
-                                grep "$Current_Username" "$SkipFileOld" > "$SkipFileUserSpecific"
-                                sed -i 's/'"$Current_Username$nmrstring2"'\///' "$SkipFileUserSpecific"
-
-                                                        [[ "$VerboseFlag" == 'y' ]] && {        echo "Syncing from $SourceDataPath/$Current_Username$nmrstring on $Instrument to $DestinationDataPath/$Current_Username/$Instrument/." ; }
-                                mkdir -p "$DestinationDataPath/$Current_Username/$Instrument/" #Make destination path if it doesn't exist
-
-                                #add $Current_Username$nmrstring to $SourceDataPath but $DestinationDataPath has $Current_Username\$Instrument\ added (in input it will just be /home/nmruser or something)
-
-                                if [ $ManualFlag == 'y' ]; then
-                                rsync "${RsyncInstrOpts_1[@]}" -e "ssh -o "${SSH_cmd[2]}"" "$RemoteUser@$SSHAlias:$SourceDataPath/$Current_Username$nmrstring/" "$DestinationDataPath/$Current_Username/$Instrument/"
-                                else
-                                                                if [[ "$LocalFlag" == 'y' ]]; then
-                                                                        echo "${RsyncInstrOpts_1[@]}"
-                                                                        rsync "${RsyncInstrOpts_1[@]}" "$SourceDataPath/$Current_Username$nmrstring/" "$DestinationDataPath/$Current_Username/$Instrument/"
-                                                                else
-                                                                        rsync "${RsyncInstrOpts_1[@]}" -e ""${SSH_cmd[@]}:$SourceDataPath/$Current_Username$nmrstring/"" "$DestinationDataPath/$Current_Username/$Instrument/"
-                                                                fi
-                                                        fi
-
-                                                done
-
-
-                        else
-
-                                                [[ "$VerboseFlag" == 'y' ]] && {        echo "Syncing from $SourceDataPath on $Instrument to $DestinationDataPath." ; }
-
-                                mkdir -p "$DestinationDataPath" #Make destination path if it doesn't exist
-
-                                if [ $ManualFlag == 'y' ]; then
-                                rsync "${RsyncInstrOpts_1[@]}" -e "ssh -o "${SSH_cmd[2]}"" "$RemoteUser@$SSHAlias:$SourceDataPath/" "$DestinationDataPath/"
-                                else
-                                                        if [[ "$LocalFlag" == 'y' ]]; then
-                                                                echo "${RsyncInstrOpts_1[@]} $SourceDataPath/ $DestinationDataPath/"
-                                                                rsync "${RsyncInstrOpts_1[@]}" "$SourceDataPath/" "$DestinationDataPath/"
-                                                        else
-                                                                rsync "${RsyncInstrOpts_1[@]}" -e ""${SSH_cmd[@]}:$SourceDataPath/"" "$DestinationDataPath/"
-                                                        fi
-                                fi
-                        fi
-
-                if [[ -f "$SyncFileCurrent" ]]; then
-                        cp "$SyncFileCurrent" "$SyncFileOld"
-                        > "$SyncFileCurrent" #clear synclist.Instrument.current" from log folder
-                fi
-
-                if [ $ManualFlag == 'y' ]; then
-                        "${SSH_cmd[@]}" -O exit
-                fi
-
         fi
 
-done 10< <(echo "${Instrument_Array}")
+        # Archive current sync list
+        if [[ -f "$SyncFileCurrent" ]]; then
+            cp "$SyncFileCurrent" "$SyncFileOld"
+            > "$SyncFileCurrent"
+        fi
 
-#delete $LockFile so the script can run again
-release_lock
+        # Close SSH ControlMaster if in manual mode
+        if [[ "$ManualFlag" == 'y' ]]; then
+            "${SSH_cmd[@]}" -O exit 2>/dev/null || true
+        fi
+
+    fi
+
+done 10<<< "${Instrument_Array}"
