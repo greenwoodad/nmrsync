@@ -198,7 +198,7 @@ defaults for options that can also be set at runtime (see Usage):
 | `SendmailPath` | `/usr/sbin` | Path containing the `sendmail` binary. |
 | `VerboseFlag` | `n` | Set to `y` for more informative output. |
 
-## How the lock file works
+## Script locking
 
 To prevent two instances of nmrsync from running simultaneously (e.g. if a sync takes
 longer than the cron interval), nmrsync uses a lock file at `/tmp/nmrsync.lock`. This
