@@ -238,12 +238,15 @@ Add entries to your crontab like this:
 ```sh
 */5 * * * * /path/to/nmrsync "/path/to/input/nmrsync_input"
 40 6 * * 0  /path/to/nmrsync "/path/to/input/nmrsync_input_weekly"
+40 5 * * 0 /path/to/nmrsync -f "/path/to/input/topspinsync_input"
+
 ```
 
-In this example, the first entry runs every five minutes to catch new data promptly. The
-second entry uses a separate input file configured with a longer `Age` (e.g. 7 days) and
-runs once a week (Sunday at 6:40 AM) to catch anything missed due to network or power
-outages.
+In this example, the first entry runs every five minutes to catch new ( within 3 days) data
+promptly. The second entry uses a separate input file configured with a longer `Age` (e.g. 7 
+days) and runs once a week (Sunday at 6:40 AM) to catch anything missed due to network or 
+power outages. The third runs once a week (Sunday at 5:40 AM) and copies everything (-f flag) 
+from Topspin exp/stan/nmr and conf/instr directories to backup folders.
 
 ## Contributing
 Pull requests are welcome.
