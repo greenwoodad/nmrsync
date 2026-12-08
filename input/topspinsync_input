@@ -1,19 +1,17 @@
-ScriptsPath             /home/nmruser/git_scripts/nmrsync            #Location of the main script and the input, emailtxt, and log folders on local machine
-ManagerEmail            greenwa2@ucmail.uc.edu                       #Email address of NMR facility manager
-Age                  	21                                     	     #How many days/mins/hrs back to look for recent experiments to sync
-Timescale               day                                          #Units for "Age"-- use 'day' 'hr' or 'min'	
-RsyncOptions            -quvrltD --modify-window=1 --protect-args    #rsync options
-SkipFlag                both                                         #Skipflag: 'period' to skip folders ending in a period, 'dup' to skip folders with 
+ScriptsPath           /home/nmr/nmrsync                              #Location of the main script and the input, emailtxt, and log folders on local machine
+ManagerEmail          nmrmgr@mail.university.edu                     #Email address of NMR facility manager
+Age                   7                                              #How many days/mins/hrs back to look for recent experiments to sync
+Timescale             day                                            #Units for "Age"-- use 'day' 'hr' or 'min'     
+RsyncOptions          -quvrltD --modify-window=1 --protect-args      #rsync options
+SkipFlag              both                                           #Skipflag: 'period' to skip folders ending in a period, 'dup' to skip folders with 
                                                                      #case-insensitive duplicates, 'both,' or 'none'
 
-Instrument  	   /nmr directory?  sort data by username?    SourceDataPath          			DestinationDataPath			  SSHAlias (optional)     RemoteUser (optional) 
-AV400c             n                n                         /opt/topspin2.1pl8/exp/stan/nmr           /mnt/NMRDataNew/AV400ExpStan              AV400                   nmr1  
-#AV500c             n                n                         /opt/topspin3.5pl7/exp/stan/nmr           /mnt/NMRDataNew/AV500ExpStan              AV500                   nmrsu
-NEO400c            n                n	                      /opt/topspin4.5.0/exp/stan/nmr            /mnt/NMRDataNew/NEO400ExpStan             NEO400 	                nmr      
-HD500c             n                n                         /opt/topspin3.8.0/exp/stan/nmr              /mnt/NMRDataNew/HD500ExpStan            HD500      nmr
-AV400d             n                n                         /opt/topspin2.1pl8/conf/instr             /mnt/NMRDataNew/AV400ConfInstr		  AV400		nmr1
-#AV500d             n                n                         /opt/topspin3.5pl7/conf/instr             /mnt/NMRDataNew/AV500ConfInstr		  AV500		nmrsu
-NEO400d            n                n                         /opt/topspin4.5.0/conf/instr              /mnt/NMRDataNew/NEO400ConfInstr 	  NEO400		nmr
-HD500d             n                n                         /opt/topspin3.8.0/conf/instr   		/mnt/NMRDataNew/HD500ConfInstr            HD500                   nmr
+Instrument   /nmr directory?  sort data by username?            SourceDataPath                      DestinationDataPath                SSHAlias (optional)   RemoteUser (optional) 
+AV400c             n                   n                        /opt/topspin2.1pl8/exp/stan/nmr     /mnt/NMRDataNew/AV400ExpStan       AV400                 nmr1  
+NEO400c            n                   n                        /opt/topspin4.5.0/exp/stan/nmr      /mnt/NMRDataNew/NEO400ExpStan      NEO400                nmr      
+HD500c             n                   n                        /opt/topspin3.8.0/exp/stan/nmr      /mnt/NMRDataNew/HD500ExpStan       HD500                 nmr
+AV400d             n                   n                        /opt/topspin2.1pl8/conf/instr       /mnt/NMRDataNew/AV400ConfInstr     AV400                 nmr1
+NEO400d            n                   n                        /opt/topspin4.5.0/conf/instr        /mnt/NMRDataNew/NEO400ConfInstr    NEO400                nmr
+HD500d             n                   n                        /opt/topspin3.8.0/conf/instr        /mnt/NMRDataNew/HD500ConfInstr     HD500                 nmr
 
 
