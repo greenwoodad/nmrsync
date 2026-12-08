@@ -1,6 +1,6 @@
 ScriptsPath             /home/nmr/nmrsync                           #Location of the main script and the input, emailtxt, and log folders on local machine
 ManagerEmail            nmrmgr@mail.university.edu                  #Email address of NMR facility manager
-Age                     7                                           #How many days/mins/hrs back to look for recent experiments to sync
+Age                     21                                          #How many days/mins/hrs back to look for recent experiments to sync
 Timescale               day                                         #Units for "Age"-- use 'day' 'hr' or 'min' 
 RsyncOptions            -quvrltD --modify-window=1 --protect-args   #rsync options
 SkipFlag                both                                        #Skipflag: 'period' to skip folders ending in a period, 'dup' to skip folders with 
